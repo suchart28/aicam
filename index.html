@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <title>Smart Object Counter</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: #101010;
+      color: #ffffff;
+      font-family: sans-serif;
+      height: 100%;
+    }
+    body {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      text-align: center;
+      padding: 20px;
+      flex-direction: column;
+    }
+    .container {
+      max-width: 720px;
+      width: 100%;
+    }
+    .video-wrapper {
+      position: relative;
+      width: 640px;
+      height: 480px;
+      margin: auto;
+      z-index: 1; /* กล้องอยู่ชั้นล่าง */
+    }
+    video, canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      border-radius: 12px;
+      pointer-events: none; /* ไม่บัง pointer */
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    h1 {
+      font-size: 1.5rem;
+      margin-bottom: 0.5rem;
+    }
+    #clock {
+      font-size: 24px;
+      font-weight: bold;
+      color: #00ffff;
+      margin-bottom: 16px;
+    }
+    .count-display {
+      font-size: 18px;
+      margin: 8px 0;
+    }
+    .count-number {
+      font-size: 300%;
+      font-weight: bold;
+      color: #00ff88;
+    }
+    .buttons {
+      margin: 12px 0;
+      position: relative;
+      z-index: 10; /* ปุ่มอยู่ชั้นบน */
+    }
+    .btn {
+      margin: 5px;
+      padding: 10px 20px;
+      font-size: 16px;
+      border-radius: 8px;
+      border: none;
+      color: white;
+      cursor: pointer;
+      user-select: none;
+    }
+    #fullscreen-btn {
+      background-color: #00ccff;
+    }
+    #fullscreen-btn:hover {
+      background-color: #00aacc;
+    }
+    #page-fullscreen-btn {
+      background-color: #00cc66;
+    }
+    #page-fullscreen-btn:hover {
+      background-color: #00aa55;
+    }
+    @media (max-width: 480px) {
+      h1 {
+        font-size: 1.2rem;
+      }
+      .count-number {
+        font-size: 200%;
+      }
+      .video-wrapper {
+        width: 100%;
+        height: auto;
+      }
+      video, canvas {
+        width: 100%;
+        height: auto;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>ระบบนับวัตถุสะสม</h1>
+    <div id="clock">--:--:--</div>
+
+    <div class="video-wrapper" style="width:auto; height:auto;">
+      <video id="webcam" autoplay playsinline></video>
+      <canvas id="overlay"></canvas>
+    </div>
+
+    <div class="buttons">
+      <button id="fullscreen-btn" class="btn">📺 Fullscreen (กล้อง)</button>
+      <button id="page-fullscreen-btn" class="btn">🖥️ Full Page</button>
+    </div>
+
+    <div class="count-display">👤 คนสะสม: <span id="person-count" class="count-number">0</span></div>
+    <div class="count-display">🏍️ มอเตอร์ไซค์สะสม: <span id="motorbike-count" class="count-number">0</span></div>
+    <div class="count-display">🚗 รถยนต์สะสม: <span id="car-count" class="count-number">0</span></div>
+  </div>
+
+  <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-database-compat.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd"></script>
+
+  <script>
+    const firebaseConfig = {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+      databaseURL: "https://YOUR_PROJECT_ID.firebaseio.com",
+      projectId: "YOUR_PROJECT_ID",
+      storageBucket: "YOUR_PROJECT_ID.appspot.com",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
+    const video = document.getElementById('webcam');
+    const canvas = document.getElementById('overlay');
+    const ctx = canvas.getContext('2d');
+
+    const personCountSpan = document.getElementById('person-count');
+    const motorbikeCountSpan = document.getElementById('motorbike-count');
+    const carCountSpan = document.getElementById('car-count');
+    const clockEl = document.getElementById('clock');
+
+    let totalPerson = 0, totalCar = 0, totalMotorbike = 0;
+    let trackedObjects = [];
+
+    function updateClock() {
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString('th-TH', { hour12: false });
+      clockEl.textContent = timeStr;
+    }
+    setInterval(updateClock, 1000);
+    updateClock();
+
+    function calculateIoU(box1, box2) {
+      const [x1, y1, w1, h1] = box1;
+      const [x2, y2, w2, h2] = box2;
+      const xi1 = Math.max(x1, x2);
+      const yi1 = Math.max(y1, y2);
+      const xi2 = Math.min(x1 + w1, x2 + w2);
+      const yi2 = Math.min(y1 + h1, y2 + h2);
+      const interArea = Math.max(0, xi2 - xi1) * Math.max(0, yi2 - yi1);
+      const unionArea = w1 * h1 + w2 * h2 - interArea;
+      return interArea / unionArea;
+    }
+
+    function isNewObject(newBox, className) {
+      const now = Date.now();
+      for (let obj of trackedObjects) {
+        if (obj.class === className && calculateIoU(obj.bbox, newBox) > 0.5) {
+          obj.lastSeen = now;
+          return false;
+        }
+      }
+      trackedObjects.push({ class: className, bbox: newBox, lastSeen: now });
+      return true;
+    }
+
+    function cleanOldTrackedObjects() {
+      const now = Date.now();
+      trackedObjects = trackedObjects.filter(obj => now - obj.lastSeen < 10000);
+    }
+
+    // โหลดข้อมูลล่าสุดจาก Firebase ก่อนเริ่มตรวจจับ
+    db.ref('counts').limitToLast(1).once('value', snapshot => {
+      const data = snapshot.val();
+      if (data) {
+        const latest = Object.values(data)[0];
+        totalPerson = latest.person || 0;
+        totalCar = latest.car || 0;
+        totalMotorbike = latest.motorbike || 0;
+
+        personCountSpan.textContent = totalPerson;
+        carCountSpan.textContent = totalCar;
+        motorbikeCountSpan.textContent = totalMotorbike;
+      }
+    });
+
+    async function setupCamera() {
+      const constraints = {
+        video: { facingMode: { exact: "environment" } }
+      };
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        video.srcObject = stream;
+        await new Promise(resolve => video.onloadedmetadata = resolve);
+
+        // ตั้ง canvas ให้ขนาดเท่ากับวิดีโอจริง
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+
+        // ตั้งขนาด video-wrapper ตามขนาดวิดีโอจริง
+        const videoWrapper = document.querySelector('.video-wrapper');
+        videoWrapper.style.width = video.videoWidth + 'px';
+        videoWrapper.style.height = video.videoHeight + 'px';
+
+      } catch (e) {
+        const fallback = await navigator.mediaDevices.getUserMedia({ video: true });
+        video.srcObject = fallback;
+        await new Promise(resolve => video.onloadedmetadata = resolve);
+
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+
+        const videoWrapper = document.querySelector('.video-wrapper');
+        videoWrapper.style.width = video.videoWidth + 'px';
+        videoWrapper.style.height = video.videoHeight + 'px';
+      }
+    }
+
+    async function startDetection() {
+      const model = await cocoSsd.load();
+      setInterval(async () => {
+        cleanOldTrackedObjects();
+        const predictions = await model.detect(video);
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        const scaleX = canvas.width / video.videoWidth;
+        const scaleY = canvas.height / video.videoHeight;
+
+        predictions.forEach(pred => {
+          if (pred.score < 0.6) return;
+
+          const [x, y, width, height] = pred.bbox;
+
+          ctx.strokeStyle = 'lime';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x * scaleX, y * scaleY, width * scaleX, height * scaleY);
+
+          ctx.fillStyle = 'rgba(0,255,0,0.5)';
+          const textWidth = ctx.measureText(pred.class).width;
+          ctx.fillRect(x * scaleX, y * scaleY - 20, textWidth + 10, 20);
+
+          ctx.fillStyle = '#000';
+          ctx.font = '16px sans-serif';
+          ctx.fillText(pred.class, x * scaleX + 5, y * scaleY - 5);
+
+          if (isNewObject([x, y, width, height], pred.class)) {
+            if (pred.class === 'person') totalPerson++;
+            if (pred.class === 'car') totalCar++;
+            if (pred.class === 'motorcycle') totalMotorbike++;
+          }
+        });
+
+        personCountSpan.textContent = totalPerson;
+        carCountSpan.textContent = totalCar;
+        motorbikeCountSpan.textContent = totalMotorbike;
+
+        const timestamp = new Date().toISOString();
+        db.ref('counts/' + timestamp).set({
+          timestamp,
+          person: totalPerson,
+          car: totalCar,
+          motorbike: totalMotorbike
+        });
+      }, 3000);
+    }
+
+    setupCamera().then(startDetection);
+
+    document.getElementById('fullscreen-btn').addEventListener('click', () => {
+      if (video.requestFullscreen) video.requestFullscreen();
+      else if (video.webkitRequestFullscreen) video.webkitRequestFullscreen();
+      else if (video.msRequestFullscreen) video.msRequestFullscreen();
+    });
+
+    document.getElementById('page-fullscreen-btn').addEventListener('click', () => {
+      const docElm = document.documentElement;
+      if (docElm.requestFullscreen) docElm.requestFullscreen();
+      else if (docElm.webkitRequestFullscreen) docElm.webkitRequestFullscreen();
+      else if (docElm.msRequestFullscreen) docElm.msRequestFullscreen();
+    });
+  </script>
+</body>
+</html>
